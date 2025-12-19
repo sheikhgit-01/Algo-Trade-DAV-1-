@@ -1,0 +1,129 @@
+"""
+Local Forex/Commodities trading system (intraday/swing).
+- Similar analytics (Bollinger, LSMA, KST, fundamentals).
+- Uses ML model to predict and signal trades.
+- Writes logs to file or console.
+- Lightweight for running on a PC.
+"""
+
+import os
+import logging
+import requests
+import pandas as pd
+import numpy as np
+from ta.volatility import BollingerBands
+from sklearn.linear_model import LinearRegression
+from tensorflow.keras.models import Sequential, load_model
+import xgboost as xgb
+# Additional: datetime, json, etc.
+
+# Setup logging
+logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
+logger = logging.getLogger("local_trading")
+
+# === Data and Config ===
+DATA_API_KEY = os.getenv("DATA_API_KEY")  # e.g., Alpha Vantage key stored in env or .env
+# We can load a pre-saved model or train on-the-fly if needed.
+MODEL_FILE = "local_model.h5"
+
+# === Functions to fetch data (using maybe the same logic) ===
+def fetch_data(symbol, interval='1h'):
+    """Fetch historical data (could use requests to APIs or local CSV)."""
+    dates = pd.date_range(end=pd.Timestamp.utcnow(), periods=100, freq='H')
+    prices = np.random.rand(100)  # dummy data
+    return pd.DataFrame({'close': prices}, index=dates)
+
+def fetch_macro_data():
+    """Fetch macro data (could call an API or static CSV)."""
+    # Simplified: return fixed or random macro factors
+    return {'usd_rate': 0.05, 'inflation': 0.02}
+
+def compute_bollinger(df, window=20, n_std=2):
+    bb = BollingerBands(close=df['close'], window=window, window_dev=n_std)
+    df['bb_mid'] = bb.bollinger_mavg()
+    df['bb_upper'] = bb.bollinger_hband()
+    df['bb_lower'] = bb.bollinger_lband()
+    return df
+
+def compute_lsma(df, window=20):
+    prices = df['close'].values
+    lsma_vals = [np.nan] * len(prices)
+    for i in range(window-1, len(prices)):
+        y = prices[i-window+1:i+1]
+        x = np.arange(window).reshape(-1,1)
+        model = LinearRegression().fit(x, y)
+        lsma_vals[i] = model.predict(np.array([[window-1]]))[0]
+    df['lsma'] = lsma_vals
+    return df
+
+def compute_kst(df):
+    closes = df['close']
+    roc1 = closes.pct_change(10).rolling(10).mean()
+    roc2 = closes.pct_change(15).rolling(10).mean()
+    roc3 = closes.pct_change(20).rolling(10).mean()
+    roc4 = closes.pct_change(30).rolling(15).mean()
+    df['kst'] = (roc1*1 + roc2*2 + roc3*3 + roc4*4)
+    df['kst_signal'] = df['kst'].rolling(9).mean()
+    return df
+
+# === ML Model Handling ===
+class LocalPredictor:
+    def __init__(self):
+        # Load existing model if available, otherwise create new
+        if os.path.exists(MODEL_FILE):
+            try:
+                self.model = load_model(MODEL_FILE)
+                logger.info("Loaded LSTM model from file.")
+            except:
+                self.model = None
+        else:
+            self.model = None
+        # For demonstration, also set up an XGBoost
+        self.xgb = xgb.XGBRegressor()
+        # Optionally load or train here
+    
+    def predict(self, features):
+        logger.info("Local prediction using simple model")
+        # Example: for local, just return random or use XGB
+        try:
+            pred = self.xgb.predict(features)[-1]
+        except:
+            pred = 0.0
+        return pred
+
+# === Signal Generation ===
+def generate_signal(prediction):
+    if prediction > 0.001:
+        return 'BUY'
+    elif prediction < -0.001:
+        return 'SELL'
+    return 'HOLD'
+
+# === Main execution ===
+def run_once():
+    symbols = ['EURUSD', 'GC']
+    predictor = LocalPredictor()
+    
+    for sym in symbols:
+        df = fetch_data(sym)
+        df = compute_bollinger(df)
+        df = compute_lsma(df)
+        df = compute_kst(df)
+        macro = fetch_macro_data()
+        
+        latest = df.iloc[-1]
+        feat = {
+            'close': latest['close'],
+            'bb_width': latest['bb_upper'] - latest['bb_lower'],
+            'lsma': latest['lsma'],
+            'kst': latest['kst'],
+            'usd_rate': macro['usd_rate'],
+            'inflation': macro['inflation']
+        }
+        feature_df = pd.DataFrame([feat])
+        pred = predictor.predict(feature_df)
+        signal = generate_signal(pred)
+        logger.info(f"{sym} -> Pred: {pred:.5f}, Signal: {signal}")
+
+if __name__ == "__main__":
+    run_once()
